@@ -1,0 +1,17 @@
+.git
+.github
+.vscode
+.idea
+.venv
+venv
+__pycache__
+**/__pycache__
+*.pyc
+.env
+.env.*
+!.env.example
+instance
+*.db
+.pytest_cache
+docker-compose.yml
+nginx
