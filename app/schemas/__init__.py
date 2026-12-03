@@ -1,1 +1,2 @@
-# Place ici tes schemas de sérialisation/validation (Marshmallow, Pydantic...)
+# Schemas Marshmallow : sérialisation (dump) + validation (load).
+# Exemple : app/schemas/product_schema.py

@@ -1,9 +1,22 @@
+# Environnements virtuels
+.venv/
 venv/
+
+# Python
 __pycache__/
 *.pyc
-.env
-*.db
-instance/
 .pytest_cache/
+
+# Secrets / config locale
+.env
+.env.*
+!.env.example
+
+# Base SQLite de dev
+instance/
+*.db
+
+# IDE
 .vscode/
 .idea/
+.DS_Store

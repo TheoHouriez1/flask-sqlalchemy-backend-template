@@ -4,73 +4,74 @@ on:
   pull_request:
     branches:
       - main
+  workflow_dispatch:
 
 jobs:
-  verify:
+  dev-flask-run:
+    name: flask run (dev, PostgreSQL)
     runs-on: ubuntu-latest
-
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: app_db
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 3s --health-retries 10
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.13"
           cache: pip
 
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Start Flask and verify health route
-        env:
-          FLASK_ENV: production
-          DATABASE_URL: postgresql://ci:ci@localhost:5432/health_check
-          SECRET_KEY: ci-test-secret
+      - name: flask run + /health
         run: |
-          python -m flask --app run run \
-            --host 127.0.0.1 \
-            --port 5000 \
-            --no-debugger \
-            --no-reload > flask.log 2>&1 &
-          flask_pid=$!
-
-          trap 'kill "$flask_pid"' EXIT
-
-          health_response=""
-          health_check_passed=false
-
-          for attempt in {1..30}; do
-            if ! kill -0 "$flask_pid" 2>/dev/null; then
-              cat flask.log
-              exit 1
-            fi
-
-            if response=$(curl --noproxy '*' --fail --silent --show-error http://127.0.0.1:5000/health); then
-              if echo "$response" | grep --fixed-strings --quiet '"status":"ok"'; then
-                health_response="$response"
-                health_check_passed=true
-                break
-              fi
-            fi
+          flask run --no-reload > flask.log 2>&1 &
+          pid=$!
+          trap 'kill $pid' EXIT
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:5001/health && break
             sleep 1
           done
+          curl -sf http://127.0.0.1:5001/health | grep -q '"database": *"ok"' || { cat flask.log; exit 1; }
+          echo "| flask run (dev, PostgreSQL) | PASSED |" >> "$GITHUB_STEP_SUMMARY"
 
-          {
-            echo "## Flask health check"
-            echo
-            echo "| Check | Status | Response |"
-            echo "| --- | --- | --- |"
-            if [ "$health_check_passed" = true ]; then
-              echo "| GET /health | PASSED | $health_response |"
-            else
-              echo "| GET /health | FAILED | No valid response |"
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
+  docker-stack:
+    name: Docker (${{ matrix.db }} + Gunicorn + Nginx)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - db: postgres
+            url: postgresql://postgres:postgres@postgres:5432/app_db
+          - db: sqlserver
+            url: mssql+pymssql://sa:Str0ng_Passw0rd@sqlserver:1433/app_db
+    env:
+      COMPOSE_PROFILES: ${{ matrix.db }}
+      DOCKER_DATABASE_URL: ${{ matrix.url }}
+      SECRET_KEY: ci-${{ github.run_id }}-secret
+    steps:
+      - uses: actions/checkout@v4
 
-          if [ "$health_check_passed" != true ]; then
-            cat flask.log
-            exit 1
-          fi
+      - name: docker compose up
+        run: docker compose up -d --build --wait --wait-timeout 300
 
-          echo "$health_response"
+      - name: /health via Nginx
+        run: |
+          curl -sf http://127.0.0.1:8080/health | tee /dev/stderr | grep -q '"database":"ok"'
+          curl -sI http://127.0.0.1:8080/health | grep -qi '^server: nginx'
+          echo "| docker compose (Nginx -> Gunicorn -> ${{ matrix.db }}) | PASSED |" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Logs
+        if: always()
+        run: docker compose logs --no-color
